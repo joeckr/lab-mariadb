@@ -1,16 +1,33 @@
 services:
-  lab-service:
-    container_name: lab-service
-    image: dhi.io/nginx:1.30.9-debian13
+  mariadb:
+    container_name: lab-mariadb
+    image: dhi.io/mariadb:11.8-debian13
+    user: "65532:65532"
+    read_only: true
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "8080:8080"
+      - "3306:3306"
     environment:
-      - ENV=lab
-      - LOG_LEVEL=debug
+      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-changeme}" # betterleaks:allow
     volumes:
-      - lab-data:/tmp/data
+      - mariadb-data:/var/lib/mysql
+    tmpfs:
+      - /run/mariadb:mode=1777
+      - /run/mysqld:mode=1777
+      - /tmp:mode=1777
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket -uroot ping
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
-  lab-data:
+  mariadb-data:
     driver: local

@@ -1,55 +1,104 @@
-# Required when pulling from dhi.io or a private registry
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: dhi.io/mariadb
+  # Explicit DHI MariaDB tag (decoupled from Chart.yaml version/appVersion so semantic-release
+  # chart bumps do not break the image tag).
+  # Examples: 11.8-debian13, 11.8.10-debian13, 11.4-debian13, 12-debian13
+  tag: "11.8-debian13"
+  pullPolicy: IfNotPresent
+
+# Required if pulling from a private/authenticated dhi.io registry mirror or account
 imagePullSecrets: []
 
-app:
-  name: lab-service
-  image:
-    repository: dhi.io/nginx
-    tag: "1.30.9-debian13"
-    pullPolicy: IfNotPresent
-  replicaCount: 1
-  port: 8080
-  env: "lab"
-  resources:
-    limits:
-      cpu: 250m
-      memory: 256Mi
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities:
-      drop:
-        - ALL
-  podAnnotations: {}
-  podSecurityContext:
-    runAsNonRoot: true
-    seccompProfile:
-      type: RuntimeDefault
-    fsGroup: 65532
-  tolerations:
-    - key: "node-role.kubernetes.io/control-plane"
-      operator: "Exists"
-      effect: "NoSchedule"
-    - key: "node-role.kubernetes.io/master"
-      operator: "Exists"
-      effect: "NoSchedule"
+# Workload controller kind: StatefulSet (recommended for Kubernetes) or Deployment (for podman play kube)
+workloadType: StatefulSet
 
-service:
-  name: lab-service
-  type: ClusterIP
-  port: 8080
+replicaCount: 1
 
-ingress:
-  enabled: true
-  name: lab-ingress
-  host: "test.joeckr.dev" # add your own domain
-  className: "nginx"
-  path: /
-  pathType: "Prefix"
+auth:
+  # Prefer managing credentials externally (e.g. External Secrets Operator) and setting existingSecret.
+  existingSecret: ""
+  secretKeys:
+    rootPasswordKey: MARIADB_ROOT_PASSWORD
+  # Only used when secret.create is true and auth.existingSecret is empty.
+  rootPassword: "changeme" # betterleaks:allow
+
+# Additional environment variables (e.g. MARIADB_OPTIONS)
+extraEnv: []
 
 secret:
-  # Set create: true with data for chart-managed secrets, or provide existingSecret
-  # when managing secrets externally (e.g. External Secrets Operator).
-  create: false
-  existingSecret: ""
+  # Set create: true to have the chart render an Opaque Secret (requires auth.rootPassword or secret.data).
+  # Ignored when auth.existingSecret is set.
+  create: true
   data: {}
+
+service:
+  type: ClusterIP
+  port: 3306
+
+persistence:
+  enabled: true
+  mountPath: /var/lib/mysql
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 10Gi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# DHI MariaDB runs as UID/GID 65532 (mysql) under Kubernetes PSS restricted
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+podAnnotations: {}
+
+livenessProbe:
+  enabled: true
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6
+
+readinessProbe:
+  enabled: true
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6
+
+tolerations:
+  - key: "node-role.kubernetes.io/control-plane"
+    operator: "Exists"
+    effect: "NoSchedule"
+  - key: "node-role.kubernetes.io/master"
+    operator: "Exists"
+    effect: "NoSchedule"
+
+nodeSelector: {}
+affinity: {}
+
+networkPolicy:
+  enabled: false
+  # When empty, allows ingress on port 3306 from pods in the same namespace.
+  ingressFrom: []

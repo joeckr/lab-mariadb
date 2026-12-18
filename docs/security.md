@@ -1,64 +1,28 @@
 # Security & Hardened Architecture
 
-Modern hardened Kubernetes and lab environments prioritize workload security and least privilege by enforcing strict runtime constraints. This repository is architected to deploy rootless, hardened workloads out of the box without requiring host root privileges.
+This repository targets **Docker Hardened Images (DHI) MariaDB** (`dhi.io/mariadb`) under the Kubernetes **Pod Security Standards (PSS) `restricted`** profile.
 
 ---
 
-## Hardened Container Standards (Kubernetes PSS `restricted`)
+## DHI MariaDB Specifics
 
-Under the Kubernetes **Pod Security Admission (PSA)** `restricted` profile and modern hardened container runtimes:
+1. **Non-Root UID/GID `65532`**: `dhi.io/mariadb` runs as the unprivileged `mysql` user (`65532:65532`). The chart sets `runAsNonRoot: true`, `runAsUser: 65532`, `runAsGroup: 65532`, and `fsGroup: 65532`.
+2. **Data Directory (`/var/lib/mysql`)**: DHI MariaDB sets `MARIADB_DATA_DIR=/var/lib/mysql` and `datadir=/var/lib/mysql`. The chart mounts the persistent volume at `/var/lib/mysql`.
+3. **Read-Only Root Filesystem**: Because `readOnlyRootFilesystem: true` is enforced by default, the chart mounts writable `emptyDir` volumes at `/run/mariadb` (where `99-docker.cnf` configures `socket=/run/mariadb/mariadb.sock`), `/run/mysqld`, and `/tmp`.
+4. **Minimal Entrypoint**: DHI MariaDB's `docker-entrypoint.sh` initializes the database using `MARIADB_ROOT_PASSWORD` (or `MARIADB_ROOT_PASSWORD_FILE`) and supports optional `MARIADB_OPTIONS` via `extraEnv`. Application databases and users should be provisioned after startup (e.g. by application migrations or a dedicated init job).
+5. **Authenticated Socket Probes**: Liveness and readiness probes run `MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket -uroot ping` against `/run/mariadb/mariadb.sock` without passing credentials on the command line.
 
-- **Must Run As Non-Root**: The pod specification sets `securityContext.runAsNonRoot: true` with a dedicated non-root UID (`USER 1031` or dynamic non-root UID). Containers cannot execute as UID 0.
-- **Arbitrary Dynamic UIDs**: Workload environments may assign dynamic arbitrary non-root UIDs. Files and directories required at runtime are configured with group 0 permissions (`chgrp -R 0` and `chmod -R g+rwX`) so any non-root UID can execute and access required assets.
-- **Drop All Capabilities**: The container specification explicitly drops all Linux capabilities (`capabilities.drop: ["ALL"]`).
-- **Disallow Privilege Escalation**: Pods enforce `securityContext.allowPrivilegeEscalation: false` to prevent child processes from acquiring additional privileges.
-- **RuntimeDefault Seccomp**: Workloads enforce `seccompProfile: { type: RuntimeDefault }` to restrict syscalls to safe defaults.
-- **Credential Protection**: Hardened with `automountServiceAccountToken: false` to avoid leaking Kubernetes API tokens to application containers unless explicitly needed.
-- **Unprivileged Ports**: Containers listen on non-privileged ports (> 1024).
-- **Standard Ingress & Storage**: Uses standard Kubernetes `networking.k8s.io/v1` `Ingress` and standard CSI PersistentVolumeClaims.
+---
 
-### Compliance Matrix
+## Kubernetes PSS `restricted` Compliance Matrix
 
-| Security Dimension | Restricted Standard Requirement | Implementation in This Repo |
+| Security Dimension | Restricted Standard Requirement | Implementation in `deploy/helm/` |
 |---|---|---|
-| **Workload Execution** | Non-root UID (`runAsNonRoot: true`) | Unprivileged container image (`nginx-unprivileged`) + `runAsNonRoot: true` |
-| **Group Permissions** | GID 0 (`root` group) with `g+rwX` | Configured for arbitrary UIDs and group 0 compatibility |
-| **Capabilities** | Must drop `ALL` capabilities | `capabilities.drop: ["ALL"]` in Helm chart (`deploy/helm/`) |
-| **Privilege Escalation** | Prohibited (`allowPrivilegeEscalation: false`) | Configured in Helm `securityContext` |
+| **Workload Execution** | Non-root UID (`runAsNonRoot: true`) | `runAsNonRoot: true`, `runAsUser: 65532`, `runAsGroup: 65532`, `fsGroup: 65532` |
+| **Root Filesystem** | Read-only root filesystem | `readOnlyRootFilesystem: true` with `emptyDir` at `/run/mariadb`, `/run/mysqld`, and `/tmp` |
+| **Capabilities** | Drop `ALL` capabilities | `capabilities.drop: ["ALL"]` |
+| **Privilege Escalation** | Prohibited | `allowPrivilegeEscalation: false` |
 | **Seccomp Profile** | `RuntimeDefault` or `Localhost` | `seccompProfile: { type: RuntimeDefault }` |
-| **Service Account Token** | Disabled unless required | `automountServiceAccountToken: false` in pod spec |
-| **Port Binding** | Unprivileged (> 1024) | Listens on port `8080` |
-| **Ingress Layer** | Standard Kubernetes Ingress | Kubernetes Ingress (`networking.k8s.io/v1`) |
-
----
-
-## Proxmox LXC Security Defaults
-
-The OpenTofu configuration in [`deploy/tofu/proxmox/quadlets/`](../deploy/tofu/proxmox/quadlets/) follows least-privilege defaults:
-
-- **Unprivileged Containers**: `unprivileged = true` by default so container UIDs are mapped to unprivileged host UIDs.
-- **No Committed Credentials**: Authentication uses the `PROXMOX_VE_API_TOKEN` environment variable rather than storing secrets in `*.tfvars` files (which are also gitignored).
-
----
-
-## Local Environment & Podman Setup
-
-To ensure containerized applications and Helm charts tested locally run cleanly when deployed to hardened Kubernetes environments, this repository is designed to be used alongside the Podman configuration in [joeckr/dotfiles](https://github.com/joeckr/dotfiles).
-
-The dotfiles repository provides a centralized [`containers.conf`](https://github.com/joeckr/dotfiles/blob/main/containers/containers.conf) (deployed to `~/.config/containers/containers.conf`) that configures Podman to enforce rootless and hardened container runtime restrictions in testing:
-
-| Security Rule | Podman Configuration | Description |
-|---|---|---|
-| **Random UID (`MustRunAsRange`)** | `userns = "auto"` | Allocates dynamic subordinate UID/GID ranges from `/etc/subuid` and `/etc/subgid`. Containers run unprivileged without mapping host root. |
-| **Drop Capabilities** | `default_capabilities = ["NET_BIND_SERVICE"]` | Drops standard root capabilities (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `SYS_CHROOT`, etc.) and permits only `NET_BIND_SERVICE`. |
-| **Disallow Privileged** | `privileged = false` | Disallows privileged container execution by default. |
-| **Seccomp Profile** | `seccomp_profile = "/usr/share/containers/seccomp.json"` | Enforces the runtime default seccomp profile (`RuntimeDefault`). |
-| **Namespace Isolation** | `cgroupns`, `ipcns`, `pidns`, `utsns = "private"` | Enforces private container namespaces (host namespaces are forbidden in restricted profiles). |
-
-### macOS Podman Machine Integration
-
-On macOS, the dotfiles installer script (`brew/podman.sh`) automates the machine lifecycle:
-
-1. Deploys `containers/containers.conf` to `~/.config/containers/containers.conf` on the host.
-2. Initializing `podman machine init` automatically mounts `~/.config/containers` into `/etc/containers` inside the Fedora CoreOS VM.
-3. Automatically symlinks `/etc/containers/containers.conf` to the VM user's config (`~core/.config/containers/containers.conf`) and restarts the Podman API service so all container executions immediately enforce these constraints.
+| **Service Account Token** | Disabled unless required | `automountServiceAccountToken: false` |
+| **Port Binding** | Unprivileged (> 1024) | Listens on TCP port `3306` |
+| **Network Isolation** | Restrict ingress to DB port | Optional `NetworkPolicy` restricting TCP `3306` |
